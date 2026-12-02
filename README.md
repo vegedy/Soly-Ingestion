@@ -1,9 +1,62 @@
 # Soly-Ingestion
 
-Service zur Aufnahme von Live- und Replay-Sensordaten und Weiterleitung an Kafka, eingebunden als
-Git-Submodule unter `Soly/ingestion/`. Bisher sind die Python-Projektgrundlage
-und ein Import-Smoke-Test eingerichtet; Live-/Replay-Adapter und Kafka-Publishing folgen separat.
-Docker-Image und CI validieren diesen Ausgangsstand.
+Der Service spielt JSONL-Sensordaten nach Ereignisvertrag v1 in Kafka ein.
+Er ist als Git-Submodule unter `Soly/ingestion/` eingebunden.
+
+## JSONL-Replay
+
+Nach `dev.sh setup` kann der synthetische Datensatz in ein vorab angelegtes
+Kafka-Topic geschrieben werden. Das Beispiel verwendet einen lokalen Broker
+und ein eigenes Topic für den Testlauf.
+
+```bash
+.venv/bin/python -m soly_ingestion.replay \
+  --input examples/replay/events.jsonl \
+  --metadata examples/replay/metadata.json \
+  --profile contracts/v1/examples/sensor-profile.json \
+  --installation-id demo_001 --broker localhost:9092 --topic soly-replay-demo \
+  --start 2026-10-06T11:00:00Z --end 2026-10-06T11:00:20Z \
+  --speed 0 --drain-ticks 2
+```
+
+In PowerShell nach `dev.ps1 setup` steht der Einstieg auch als
+`& .\.venv\Scripts\python.exe -m soly_ingestion.replay --help` bereit. Im
+Laufzeitimage lässt sich das Modul mit `python -m soly_ingestion.replay`
+aufrufen. Eingabe und Profil bei Bedarf schreibgeschützt einbinden.
+
+- Die Eingabe akzeptiert JSONL und gzip-komprimiertes JSONL (`.gz`).
+  Legacy-Zeilen benötigen eine v1-Metadatendatei. Ihre Snapshot-Zeilen sind
+  physische, bei 1 beginnende Zeilennummern. Initialisierungs-Snapshots
+  verwenden den Replay-Start als Gültigkeitsgrenze. Das Sensorprofil muss
+  dieselbe Anlagenkennung wie die vertrauenswürdige CLI-Konfiguration tragen.
+- Die halboffenen Grenzen `[start, end)` gelten für die effektive Gültigkeit
+  (`ts` bei einer Änderung, `valid_from` bei einem Snapshot). Auch Zeilen
+  außerhalb des Bereichs werden validiert. Der Snapshot behält seinen
+  ursprünglichen Messzeitpunkt im kanonischen UTC-Format.
+- `--speed 0` sendet ohne künstliche Wartezeit. Positive Werte skalieren die
+  Wartezeit seit dem Replay-Start, etwa `1` für Echtzeit. Die Reihenfolge der
+  Messzeilen bleibt erhalten. Bei aufsteigender Eingabe werden Messungen auf
+  einem Rasterpunkt vor dessen Tick gesendet.
+- Ticks liegen alle 10 Sekunden auf dem UTC-Raster. `--drain-ticks` ergänzt
+  höchstens 360 Rasterpunkte ab dem ersten Rasterpunkt bei oder nach `end`.
+  Der Nachlauf sendet ausschließlich Ticks. Den tatsächlichen Flink-Wasserstand
+  und Fensterabschluss prüft später der Processing-Job.
+- `--timeout` begrenzt die Zustellfrist, die Wartezeit bei voller Queue und
+  die abschließende Bestätigungsphase pro Vorgang (Standard 10 Sekunden).
+  Exitcode `0` setzt einen gültigen vollständigen Eingabelauf und bestätigte
+  Zustellungen voraus. Exitcode `1` steht für einen Laufzeitfehler und `2`
+  für ungültige CLI-Argumente. Bei einem Fehler kann Kafka bereits einen
+  Teil des Laufs gespeichert haben. Für einen Wiederholungsversuch ein neues
+  Topic oder eine isolierte Umgebung verwenden. Live-, historische und
+  Testläufe erhalten eigene Topics oder Umgebungen.
+
+Der Broker-Test legt zwei eindeutige Topics auf einem dafür vorgesehenen
+Testbroker an. Er liest bei Geschwindigkeit 0 und 50 jeweils drei Messungen
+und vier Ticks zurück und prüft Reihenfolge, Schlüssel und Payloads. Mit
+`SOLY_REPLAY_TEST_BROKER=localhost:9092 ./dev.sh check` wird er zusammen mit
+den Offline-Prüfungen ausgeführt. In PowerShell zuerst
+`$env:SOLY_REPLAY_TEST_BROKER = 'localhost:9092'` setzen, dann
+`.\dev.ps1 check` aufrufen. Die Topics verbleiben auf dem Testbroker.
 
 ## Entwicklungsbefehle
 
@@ -206,17 +259,8 @@ Images werden nicht in eine Registry veröffentlicht.
 
 ## Konfiguration und Zugangsdaten
 
-Das Image enthält keine Home-Assistant-Tokens, Kafka-Zugangsdaten oder privaten
-Rohdaten. Der aktuelle Smoke-Test benötigt keine Konfiguration und öffnet keine
-Verbindungen zu Kafka oder Home Assistant. Live-/Replay-Adapter und deren
-Konfigurationsschema sind noch nicht implementiert.
-
-Sobald die Adapter vorliegen, werden deren Konfiguration und Zugangsdaten erst
-zur Laufzeit über Umgebungsvariablen (`docker run --env-file /pfad/zur/lokalen.env`)
-oder schreibgeschützt eingebundene Secret-Dateien übergeben. Die konkreten
-Variablennamen und Dateipfade werden mit den Adaptern definiert; dieses Image
-liest sie noch nicht. Secrets dürfen weder in Docker-Buildargumente noch in
-Paketdateien aufgenommen werden.
+Der Replay-Einstieg nutzt den lokalen Kafka-Listener über PLAINTEXT. Der
+Container-Import-Smoke-Test läuft weiterhin ohne Netzwerkzugriff.
 
 
 ## Validierung von SOLY-18
@@ -249,8 +293,8 @@ verwenden weiterhin Python 3.12.15. macOS wurde nicht geprüft.
 Dieser Service unterstützt **Soly event contract v1**.
 
 Prüft Rohereignisse und Sensorzuordnung, ergänzt die vertrauenswürdige Anlagenkennung, normalisiert die Zeitdarstellung und erzeugt Kafka-Messungen sowie Ticks.
-Diese Rolle beschreibt die vorgesehene Schnittstelle; die fachliche
-Service-Implementierung und Laufzeitvalidierung folgen in eigenen Issues.
+Der JSONL-Replay implementiert diese Schnittstelle für synthetische und
+historische Eingaben.
 
 Die [maßgebliche Spezifikation](https://github.com/vegedy/Soly/blob/abd467e82f1bf57279ae3c14a01a765389daad90/docs/data-contract.md)
 ist auf einen unveränderlichen, veröffentlichten Hauptrepo-Commit festgeschrieben.
